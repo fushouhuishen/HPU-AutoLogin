@@ -1,4 +1,4 @@
-# HPU-AutoLogin · 河南理工大学校园网自动登录
+# HPU-AutoLogin · 河南理工大学宿舍校园网自动登录
 
 [![版本](https://img.shields.io/github/v/release/fushouhuishen/HPU-AutoLogin)](https://github.com/fushouhuishen/HPU-AutoLogin/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/fushouhuishen/HPU-AutoLogin/total)](https://github.com/fushouhuishen/HPU-AutoLogin/releases)
