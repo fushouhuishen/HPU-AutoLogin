@@ -9,7 +9,7 @@
 
 **[下载 Windows 安装包 · v1.0.0（44.9 MB）](https://github.com/fushouhuishen/HPU-AutoLogin/releases/download/v1.0.0/HPU-Portal-Windows.zip)** · [所有版本](https://github.com/fushouhuishen/HPU-AutoLogin/releases) · [反馈问题](https://github.com/fushouhuishen/HPU-AutoLogin/issues)
 
-> 适用于河南理工大学北校区宿舍的部分网络，南校区尚未测试。个人开源项目，非校方软件。
+> ⚠⚠⚠适用于河南理工大学北校区宿舍的部分网络，南校区尚未测试。个人开源项目，非校方软件。⚠⚠⚠
 
 ## 首次安装
 
