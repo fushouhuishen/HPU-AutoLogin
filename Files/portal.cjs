@@ -6,7 +6,8 @@ function classify(rows,expected=gatewayId){
  if(!rows.length)return 'wait'
  if(rows.length!==1)return 'skip'
  const {wifi,name,ip,gw,mac}=rows[0]
- if(wifi && name!=='HPU_WIFI')return 'skip'
+ if(wifi && !name)return 'wait'
+ if(wifi && name!=='HPU_WiFi')return 'skip'
  if(!ip||!gw||ip.startsWith('169.254.'))return 'wait'
  if(!ip.startsWith('10.'))return 'skip'
  if(!wifi){
@@ -16,30 +17,86 @@ function classify(rows,expected=gatewayId){
  }
  return origin+'/gportal/web/login?wlanacname=HLG%2dSN&wlanuserip='+ip
 }
-function network(){
- const script=`
+function networkSnapshot(allowJoin=false,budget=9000){
+ const script=String.raw`
  $ErrorActionPreference='Stop'
+ [Console]::OutputEncoding=[Text.Encoding]::UTF8
+ function Is-Wifi($adapter){return ([string]$adapter.PhysicalMediaType -match '802[.]11|Wireless')}
+ function Is-Offline{
+  if(@(Get-NetAdapter -Physical | Where-Object Status -eq Up).Count){return $false}
+  if(@(Get-NetConnectionProfile).Count){return $false}
+  if(@(Get-NetRoute -PolicyStore ActiveStore | Where-Object {$_.DestinationPrefix -in @('0.0.0.0/0','::/0') -and $_.State -ne 'Dead'}).Count){return $false}
+  return $true
+ }
  $rows=@(foreach($a in Get-NetAdapter -Physical | Where-Object Status -eq Up){
- $i=$a.ifIndex
- $p=Get-NetConnectionProfile -InterfaceIndex $i -ErrorAction SilentlyContinue | Select-Object -First 1
- $ip=Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $i -ErrorAction SilentlyContinue | Where-Object AddressState -eq Preferred | Select-Object -First 1
- $gw=Get-NetRoute -InterfaceIndex $i -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
- $mac=''
- if($gw){$mac=(Get-NetNeighbor -InterfaceIndex $i -IPAddress $gw.NextHop -ErrorAction SilentlyContinue | Select-Object -First 1).LinkLayerAddress}
- [pscustomobject]@{wifi=([string]$a.PhysicalMediaType -match '802[.]11|Wireless');name=$p.Name;ip=$ip.IPAddress;gw=$gw.NextHop;mac=$mac}
+  $i=$a.ifIndex
+  $p=Get-NetConnectionProfile -InterfaceIndex $i -ErrorAction SilentlyContinue | Select-Object -First 1
+  $ip=Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $i -ErrorAction SilentlyContinue | Where-Object AddressState -eq Preferred | Select-Object -First 1
+  $gw=Get-NetRoute -InterfaceIndex $i -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+  $mac=''
+  if($gw){$mac=(Get-NetNeighbor -InterfaceIndex $i -IPAddress $gw.NextHop -ErrorAction SilentlyContinue | Select-Object -First 1).LinkLayerAddress}
+  [pscustomobject]@{wifi=(Is-Wifi $a);name=$p.Name;ip=$ip.IPAddress;gw=$gw.NextHop;mac=$mac}
  })
- ConvertTo-Json -InputObject $rows -Compress`
- try{return classify(JSON.parse(cp.execFileSync('powershell.exe',['-NoProfile','-Command',script],{windowsHide:true,timeout:9000,encoding:'utf8'})))}
- catch{return 'wait'}
+ $failure=''
+ $wifiState=''
+ if(__ALLOW_JOIN__ -and !$rows.Count){
+  if(!(Is-Offline)){$wifiState='other'}
+  else{
+   $wifi=@(Get-NetAdapter -Physical | Where-Object {(Is-Wifi $_) -and $_.Status -eq 'Disconnected'})
+   if($wifi.Count -eq 1){
+    $iface=[string]$wifi[0].Name
+    $netsh=Join-Path $env:SystemRoot 'System32\netsh.exe'
+    # Ask Windows to connect to the already-saved profile; it checks radio availability.
+    # Avoid enumerating nearby networks and never create or modify a Wi-Fi profile.
+    if(!(Is-Offline)){$wifiState='other'}
+    else{
+     $reply=& $netsh wlan connect 'name=HPU_WiFi' 'ssid=HPU_WiFi' "interface=$iface" 2>&1
+     if($LASTEXITCODE -eq 0){$wifiState='requested'}else{
+      $wifiState='connectFailed'
+      $failure="netsh ($LASTEXITCODE) " + ($reply -join ' ')
+     }
+    }
+   }else{$wifiState='noAdapter'}
+  }
+ }
+ ConvertTo-Json -InputObject ([pscustomobject]@{rows=$rows;wifiState=$wifiState;failure=$failure}) -Compress`.replace('__ALLOW_JOIN__',allowJoin?'$true':'$false')
+ try{
+  const snapshot=JSON.parse(cp.execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:Math.max(1,Math.min(9000,Math.floor(budget))),encoding:'utf8'}))
+  return Array.isArray(snapshot.rows)?snapshot:null
+ }catch{return null}
 }
-async function portalURL(){
- const end=Date.now()+45000
+function network(){
+ const snapshot=networkSnapshot()
+ return snapshot?classify(snapshot.rows):'wait'
+}
+async function waitForPortal(probe=networkSnapshot,{clock=Date.now,pause=sleep,timeout=90000,poll=2000,retry=8000}={}){
+ const deadline=clock()+timeout
+ let nextAttempt=-Infinity,wifiState='',campusLinked=false,failure=''
  do{
- const result=network()
- if(result!=='wait')return result
- await sleep(2000)
- }while(Date.now()<end)
- return 'wait'
+  const snapshot=probe(false,deadline-clock())
+  if(snapshot){
+   campusLinked=snapshot.rows.some(row=>row.wifi&&row.name==='HPU_WiFi')
+   const result=classify(snapshot.rows)
+   if(result!=='wait')return {result,wifiState}
+   if(!snapshot.rows.length&&clock()>=nextAttempt&&clock()<deadline){
+    const attempt=probe(true,deadline-clock())
+    nextAttempt=clock()+retry
+    if(attempt){
+     const current=classify(attempt.rows)
+     if(attempt.wifiState==='other')return {result:'skip',wifiState:'other'}
+     if(attempt.wifiState){
+      wifiState=attempt.wifiState
+      failure=attempt.failure||''
+     }
+     if(current!=='wait')return {result:current,wifiState}
+    }else if(!wifiState)wifiState='probeUnavailable'
+   }
+  }
+  const remaining=deadline-clock()
+  if(remaining<=0)break
+  await pause(Math.min(poll,remaining))
+ }while(clock()<deadline)
+ return {result:'wait',failure,wifiState:campusLinked?'linked':wifiState}
 }
 function check(data){
  if(location.origin!=='http://10.53.1.3')return 'unknown'
@@ -62,9 +119,15 @@ function check(data){
  return 'submitted'
 }
 async function main(){
- const login=await portalURL()
+ const {result:login,wifiState,failure}=await waitForPortal()
  if(login==='skip')return '已跳过：其他网络或多条物理连接'
- if(login==='wait')return '未能确认校园网，已跳过认证'
+ if(login==='wait')return ({
+  linked:'已连上 HPU_WiFi，但没检测到可用 IPv4 和网关',
+  requested:'已请求 Windows 连接 HPU_WiFi，但未检测到已连上',
+  connectFailed:('HPU_WiFi 连接失败 '+failure).slice(0,320),
+  probeUnavailable:'Windows 网络检查未完成，未能确认连接请求',
+  noAdapter:'未找到可用的断开状态无线网卡，未主动连接'
+ })[wifiState]||'未能确认校园网，已跳过认证'
 
  const dir=path.join(process.env.LOCALAPPDATA,'HPU-Portal-Edge','AutoLogin')
  const portFile=path.join(dir,'DevToolsActivePort')
@@ -127,11 +190,12 @@ async function main(){
 }
 if(require.main===module){
  const finish=s=>{fs.writeFileSync(path.join(__dirname,'status.txt'),new Date().toLocaleString()+' '+s);process.exit()}
- setTimeout(()=>finish('操作超时'),180000)
+ setTimeout(()=>finish('操作超时'),240000)
  main().then(finish,()=>finish('运行中断，请检查 Edge 或凭据'))
 }
 module.exports=check
 module.exports.classify=classify
+module.exports.waitForPortal=waitForPortal
 module.exports.network=network
 
 

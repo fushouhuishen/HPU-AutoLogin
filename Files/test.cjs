@@ -26,7 +26,7 @@ console.log('PASS')
 
 const {classify}=check
 const wired={ip:'10.46.1.20',gw:'10.46.0.1',mac:'test'}
-const wifi={wifi:true,name:'HPU_WIFI',ip:'10.23.2.3',gw:'10.23.2.1'}
+const wifi={wifi:true,name:'HPU_WiFi',ip:'10.23.2.3',gw:'10.23.2.1'}
 assert.equal(classify([]),'wait')
 assert.equal(classify([wired,wifi]),'skip')
 assert.equal(classify([wired],'other'),'skip')
